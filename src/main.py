@@ -1,9 +1,15 @@
 import rewerse
 from mcp.server import MCPServer
 from rewerse import Rewerse
+from pathlib import Path
 
+BASE = Path(__file__).parent
+
+client = Rewerse(
+    cert=str(BASE / "certificate.pem"),
+    key=str(BASE / "private.key"),
+)
 mcp = MCPServer("rewe")
-client = Rewerse(cert="C:/Users/techn/PycharmProjects/rewemcp/certificate.pem", key="C:/Users/techn/PycharmProjects/rewemcp/private.key")
 
 @mcp.tool()
 def searchForMarket(search_query: str) -> list:
@@ -54,12 +60,23 @@ def searchForProducts(search_query: str, market_id: str, page: int=1,*, filters:
     return products
 
 @mcp.tool()
-def getProductDetails(marked_id: str,product_id:str)-> dict:
-    product =client.get_product_by_id(marked_id,product_id)
-    #maybe keep attribut as optional
-    popList(product, ["depositLabel b",
-                      "depositLabel",
-                      "attributs",
+def getProductDetails(market_id: str,product_id:str)-> dict:
+    """Get more specific product information. 
+        Args:
+            - market_id: The wwIdent from searchForMarket
+            - product_id: The productId from searchForProducts
+    Returns:
+        - product id, title and brand
+        - attributes: labels set by rewe, a missing label means unknown
+        - image url if available
+        - information about discounts, loyalty bonuses, price in ct and grammage
+        - a detailed description, if available
+        - nutrition information per 100ml or 100g depending on the product
+    
+    Contains no ingredient or allergen data.
+    """
+    product =client.get_product_by_id(market_id,product_id)
+    popList(product, ["depositLabel",
                       "orderLimit",
                       "categories",
                       "detailsViewRequired",
@@ -69,11 +86,53 @@ def getProductDetails(marked_id: str,product_id:str)-> dict:
                       "tradeItemMarketingMessage",
                       "additionalImageURLs",
                       "qsCertificationMark",
+                      "featureBenefit"
                       ])
+    to_remove = []
+    if(product["attributes"]):
+        for key, attribute in product["attributes"].items():
+            if not attribute:
+                to_remove.append(key)
+    popList(product["attributes"], to_remove)
     nutritionFact = product.get("nutritionFacts", None)
-    nutritionInformationString = "Energie 285kJ/68kcal Fett 3.9g davon gesättigteFettsäuren 2,4g Kohlenhydrate 4.9g davon Zucker 4.9g"
+    nutrition_facts_new = {
+        "energyKcal": None,
+        "fatG": None,
+        "satFatG": None,
+        "carbsG": None,
+        "sugarG": None,
+        "fiberG": None,
+        "proteinG": None,
+        "saltG": None
+    } 
+    if(product["listing"]):
+        product["listing"].update({"currentRetailCt": product["listing"]["currentRetailPrice"]})
+        popList(product["listing"], ["listingId", "listingVersion", "totalRefundPrice", "currentRetailPrice"])
+
     if(nutritionFact):
-        print()
+        for n in nutritionFact[0]["nutrientInformation"]:
+            name = n["nutrientType"]
+            amount = n.get("quantityContained", {})
+            value = amount.get("value")
+            unit = amount.get("uomShortText")
+            if name == "Energie" and unit == "kcal":
+                nutrition_facts_new["energyKcal"] = value
+            if name == "Fett"and unit == "g":
+                nutrition_facts_new["fatG"] = value
+            if name == "Fett, davon gesättigte Fettsäuren" and unit == "g":
+                nutrition_facts_new["satFatG"] = value
+            if name == "Kohlenhydrate" and unit == "g":
+                nutrition_facts_new["carbsG"] = value
+            if name == "Kohlenhydrate, davon Zucker" and unit == "g":
+                nutrition_facts_new["sugarG"] = value
+            if name == "Ballaststoffe" and unit == "g":
+                nutrition_facts_new["fiberG"] = value
+            if name == "Eiweiß" and unit == "g":
+                nutrition_facts_new["proteinG"] = value
+            if name == "Salz" and unit == "g":
+                nutrition_facts_new["saltG"] = value
+    product.pop("nutritionFacts")
+    product.update({"nutrientInformation": nutrition_facts_new})
     return product
 
 def popList(jsonElement: dict, attributes: list):
