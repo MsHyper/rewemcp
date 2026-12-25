@@ -3,6 +3,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from rewerse import Rewerse
 from pathlib import Path
+from typing import Literal
 
 BASE = Path(__file__).parent
 
@@ -22,16 +23,17 @@ def searchForMarket(search_query: str) -> list:
         Returns:
             List of matching markets
 
-        wwIdent is later used to query products in a specific market.
+        wwIdent is later used to query products in a specific market. ProductSearch only works for markets with hasPickup=true, otherwise suggest the user a
+        market nearby which has picup when asked to query specific products. If possible me more specific to get less results.
     """
     markets = runQueryWithCatch(lambda: client.market_search(search_query))
     for market in markets:
-        popList(market, ["location", "openingStatus", "serviceFlags", "phone", "openingInfo", "category"])
+        popList(market, ["location", "openingStatus", "phone", "openingInfo", "category"])
     return markets
 
 @mcp.tool()
-def searchForProducts(search_query: str, market_id: str, page: int=1,*, filters: list[str] | None = None,) -> dict:
-    """Search for products in a market. This search is sorted by relevance. 
+def searchForProducts(search_query: str, market_id: str, page: int=1,*, filters: list[str] | None = [], sort: Literal["PRICE_ASC", "PRICE_DESC", "TOPSELLER_DESC"] | None = None) -> dict:
+    """Search for products in a market.
     Every search contains 10 elements, more can be requested by ajusting the page number. The product_id of every product can later be used for getProductDetails
 
         Args:
@@ -42,13 +44,19 @@ def searchForProducts(search_query: str, market_id: str, page: int=1,*, filters:
             "discounted", "organic", "vegan", "vegetarian", "glutenfree", "lactosefree", "regional", "new", "lowestprice", "cool", "frozen"
             Watch out for "discounted", it only contains online offers, offers that apply in store wont show up
             List of filters, one entry per attribute or brand, e.g.
-    [       "attribute=discounted", "attribute=organic", "brand=REWE Bio"]
+            ["attribute=discounted", "attribute=organic", "brand=REWE Bio"]
             Products must match all attributes. Multiple brands mean any of them.
             Brand names are case-sensitive and must be exact. If unsure, put the brand in search_query instead.
+            sort: by default this search is sorted by relevance, for more specific ordering either use "PRICE_ASC", "PRICE_DESC" or "TOPSELLER_DESC".
+            Price means the actual article price, not the price per unit so the first entry when ordering by PRICE_ASC doesnt have to be the cheapest per unit.
+            ALSO "PRICE_ASC" often puts unrelated products at the top, for most searches default is just fine.
 
         Returns:
             Product search results with pagination info"""
-    api_filters = ["&".join(filters)] if filters else None
+    parts = list(filters or [])
+    if sort:
+            parts.append(f"sorting={sort}")
+    api_filters = ["&".join(parts)] if parts else None
     products = runQueryWithCatch(lambda: client.get_products(market_id, search_query, page=page, objects_per_page=10, filters=api_filters))
     
     for product in products["products"]:
@@ -150,5 +158,4 @@ def runQueryWithCatch(fun) -> dict:
     except rewerse.RewerseError as e:
         raise ToolError(f"REWE API error: {e}. If this is a 429, don't retry now, you got rate limited.") from e
 if __name__ == "__main__":
-    searchForMarket("Hochheim Frankfurterstraße")
     mcp.run()
