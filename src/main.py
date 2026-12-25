@@ -1,5 +1,6 @@
 import rewerse
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from rewerse import Rewerse
 from pathlib import Path
 
@@ -16,52 +17,56 @@ def searchForMarket(search_query: str) -> list:
     """Search for REWE markets.
 
         Args:
-            query: Search query (PLZ, city, street, market name, etc.)
+            query: Search query for example (PLZ, city, street, market name, etc.), can also be combined
 
         Returns:
             List of matching markets
 
         wwIdent is later used to query products in a specific market.
     """
-    markets = client.market_search(search_query)
+    markets = runQueryWithCatch(lambda: client.market_search(search_query))
     for market in markets:
-        market.pop("location")
-        market.pop("openingStatus")
-        market.pop("serviceFlags")
-        market.pop("phone")
-        market.pop("openingInfo")
-        market.pop("category")
+        popList(market, ["location", "openingStatus", "serviceFlags", "phone", "openingInfo", "category"])
     return markets
 
 @mcp.tool()
 def searchForProducts(search_query: str, market_id: str, page: int=1,*, filters: list[str] | None = None,) -> dict:
-    """Search for products in a market.
+    """Search for products in a market. This search is sorted by relevance. 
+    Every search contains 10 elements, more can be requested by ajusting the page number. The product_id of every product can later be used for getProductDetails
 
         Args:
-            market_id: The market ID
-            search: Search query
+            market_id: marked_id is the wwIdent from seachForMarket
+            search_query: Search query (can be used just as any other shopping site)
             page: Page number (1-indexed)
-            objects_per_page: Results per page
-            filters: Product filters (e.g., ["attribute=vegan", "attribute=organic"])
+            filters: You can filter by brand or specified attributes. All known attributes are:
+            "discounted", "organic", "vegan", "vegetarian", "glutenfree", "lactosefree", "regional", "new", "lowestprice", "cool", "frozen"
+            Watch out for "discounted", it only contains online offers, offers that apply in store wont show up
+            List of filters, one entry per attribute or brand, e.g.
+    [       "attribute=discounted", "attribute=organic", "brand=REWE Bio"]
+            Products must match all attributes. Multiple brands mean any of them.
+            Brand names are case-sensitive and must be exact. If unsure, put the brand in search_query instead.
 
         Returns:
             Product search results with pagination info"""
-
-    products = client.get_products(market_id, search_query, page=page, objects_per_page=10, filters=filters)
+    api_filters = ["&".join(filters)] if filters else None
+    products = runQueryWithCatch(lambda: client.get_products(market_id, search_query, page=page, objects_per_page=10, filters=api_filters))
+    
     for product in products["products"]:
-        product.pop("depositLabel")
-        product.pop("attributes")
-        product.pop("orderLimit")
-        product.pop("detailsViewRequired")
-        product.pop("advertisement")
-        product.pop("categories")
-    products.pop("searchTerm")
-    products.get("pagination").pop("currentPage")
+       popList(product,["depositLabel", "attributes", "orderLimit", "detailsViewRequired", "advertisment", "categories", "articleId", "advertisement"])
+       if(product["listing"]):
+           popList(product["listing"], ["listingId", "listingVersion", "totalRefundPrice"])
+           price = product["listing"].get("currentRetailPrice", None)
+           product["listing"].pop("currentRetailPrice", None)
+           product["listing"].update({"currentRetailPriceCt": price})
+    products.pop("searchTerm", None)
+
+    products["pagination"].pop("objectsPerPage", None)
     return products
+
 
 @mcp.tool()
 def getProductDetails(market_id: str,product_id:str)-> dict:
-    """Get more specific product information. 
+    """Get more specific product information. 240817
         Args:
             - market_id: The wwIdent from searchForMarket
             - product_id: The productId from searchForProducts
@@ -75,7 +80,7 @@ def getProductDetails(market_id: str,product_id:str)-> dict:
     
     Contains no ingredient or allergen data.
     """
-    product =client.get_product_by_id(market_id,product_id)
+    product = runQueryWithCatch(lambda: client.get_product_by_id(market_id,product_id))
     popList(product, ["depositLabel",
                       "orderLimit",
                       "categories",
@@ -106,7 +111,7 @@ def getProductDetails(market_id: str,product_id:str)-> dict:
         "saltG": None
     } 
     if(product["listing"]):
-        product["listing"].update({"currentRetailCt": product["listing"]["currentRetailPrice"]})
+        product["listing"].update({"currentRetailPriceCt": product["listing"]["currentRetailPrice"]})
         popList(product["listing"], ["listingId", "listingVersion", "totalRefundPrice", "currentRetailPrice"])
 
     if(nutritionFact):
@@ -138,6 +143,12 @@ def getProductDetails(market_id: str,product_id:str)-> dict:
 def popList(jsonElement: dict, attributes: list):
     for a in attributes:
         jsonElement.pop(a, None)
+
+def runQueryWithCatch(fun) -> dict:
+    try:
+        return fun()
+    except rewerse.RewerseError as e:
+        raise ToolError(f"REWE API error: {e}. If this is a 429, don't retry now, you got rate limited.") from e
 if __name__ == "__main__":
-    print(getProductDetails("240817", "197872"))
-    #mcp.run()
+    searchForMarket("Hochheim Frankfurterstraße")
+    mcp.run()
